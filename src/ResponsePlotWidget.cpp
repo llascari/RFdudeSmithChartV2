@@ -1,13 +1,19 @@
 #include "ResponsePlotWidget.h"
 
+#include <QFontMetricsF>
+#include <QLineF>
+#include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPolygonF>
 #include <QKeyEvent>
 #include <QWheelEvent>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 
 namespace {
 double db(rf::Complex value)
@@ -86,8 +92,16 @@ void ResponsePlotWidget::setResponse(const rf::Sweep& sweep, std::vector<rf::Res
                 maximum = std::max(maximum, metrics.msgDb);
         }
     }
+    for (const auto& trace : memoryTraces_)
+        for (const auto& sample : trace.samples) maximum = std::max(maximum, db(sample.s.s11));
     double maximumVswr = 1;
     if (vswrMode_) {
+        for (const auto& trace : memoryTraces_) {
+            for (const auto& sample : trace.samples) {
+                const double ratio = rf::vswr(sample.s.s11);
+                if (std::isfinite(ratio)) maximumVswr = std::max(maximumVswr, ratio);
+            }
+        }
         for (const auto& sample : samples_) {
             for (const auto& [shown, value] : {std::pair{showS11_, sample.s.s11},
                                                std::pair{!onePort_ && showS22_, sample.s.s22}}) {
@@ -176,6 +190,40 @@ void ResponsePlotWidget::setMagnitudeScale(bool automatic, double ceilingDb, dou
     magnitudeCeilingDb_ = std::clamp(ceilingDb, 0.0, 150.0);
     floorSettingDb_ = floorDb;  // setResponse() derives the effective floor
     setResponse(sweep_, samples_, onePort_);
+}
+
+void ResponsePlotWidget::setMemoryTraces(std::vector<MemoryTrace> traces)
+{
+    memoryTraces_ = std::move(traces);
+    setResponse(sweep_, samples_, onePort_);  // the automatic scale must also fit the held traces
+}
+
+void ResponsePlotWidget::setMarkerMarks(std::vector<MarkerMark> marks)
+{
+    markerMarks_ = std::move(marks);
+    update();
+}
+
+void ResponsePlotWidget::setLimitLines(std::vector<LimitLine> lines)
+{
+    limitLines_ = std::move(lines);
+    update();
+}
+
+bool ResponsePlotWidget::limitDisplayLevel(const LimitLine& line, double& level) const
+{
+    // Only traces that exist in the current view get a limit line.
+    if (onePort_ && line.trace != rf::LimitTrace::S11) return false;
+    if (vswrMode_) {
+        if (line.trace == rf::LimitTrace::S12 || line.trace == rf::LimitTrace::S21) return false;
+        const double reflection = std::pow(10.0, line.levelDb / 20);
+        if (reflection >= 1) return false;
+        level = (1 + reflection) / (1 - reflection);
+    } else {
+        level = line.levelDb;
+    }
+    // A line outside the plotted range would be clamped onto the frame and mislead.
+    return level >= floorDb_ && level <= ceilingDb_;
 }
 
 void ResponsePlotWidget::setMarker(double frequencyMHz)
@@ -298,6 +346,8 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
                                  stabilityLegend[static_cast<std::size_t>(i)].second,
                                  i == 0 ? Qt::SolidLine : Qt::DashLine});
     }
+    for (const auto& trace : memoryTraces_)
+        legendEntries.push_back({tr("S11 %1").arg(trace.name), trace.color, Qt::SolidLine});
     int legendX = 12;
     int legendY = 17;
     constexpr int legendRowHeight = 24;
@@ -384,6 +434,62 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
     }
     painter.save();
     painter.setClipRect(area.adjusted(1, 1, -1, -1));
+    // Screen-space polylines of everything drawn below, so marker labels can keep clear of it.
+    std::vector<QPolygonF> obstacles;
+    const auto addObstacle = [&obstacles](const QPainterPath& path) {
+        for (const QPolygonF& polygon : path.toSubpathPolygons()) obstacles.push_back(polygon);
+    };
+    // Limit lines: dashed at the limit, with ticks on the forbidden side. Green while the live
+    // network meets the limit, red while it does not, grey when it cannot be evaluated.
+    for (const auto& line : limitLines_) {
+        double level = 0;
+        if (!limitDisplayLevel(line, level)) continue;
+        if (line.stopMHz < sweep_.startMHz || line.startMHz > sweep_.stopMHz) continue;
+        const double from = std::max(line.startMHz, sweep_.startMHz);
+        const double to = std::min(line.stopMHz, sweep_.stopMHz);
+        const QPointF left = pointForSample(from, level);
+        const QPointF right = pointForSample(to, level);
+        const QColor color = line.state == LimitLine::State::Pass ? QColor(30, 140, 60)
+            : line.state == LimitLine::State::Fail ? QColor(200, 30, 30) : QColor(100, 100, 100);
+        const double outward = line.type == rf::LimitType::Maximum ? -1 : 1;  // forbidden side
+        painter.setPen(QPen(color, 1.2));
+        painter.drawLine(left, left + QPointF(0, 7 * outward));
+        painter.drawLine(right, right + QPointF(0, 7 * outward));
+        for (double x = left.x() + 12; x < right.x() - 4; x += 12)
+            painter.drawLine(QPointF(x, left.y()), QPointF(x, left.y() + 5 * outward));
+        painter.setPen(QPen(color, 2.2, Qt::DashLine));
+        painter.drawLine(left, right);
+        QPolygonF limitLine;
+        limitLine << left << right;
+        obstacles.push_back(limitLine);
+    }
+    // Held S11 traces of memorized networks, drawn first so the live traces stay on top. Each has
+    // a wide translucent halo: right after memorizing, the live trace coincides with the memory
+    // and would otherwise hide it completely.
+    for (const auto& trace : memoryTraces_) {
+        if (trace.samples.empty()) continue;
+        QPainterPath path;
+        bool first = true;
+        for (const auto& sample : trace.samples) {
+            const auto point = pointForSample(sample.frequencyMHz, levelOf(sample.s.s11));
+            if (first) path.moveTo(point);
+            else path.lineTo(point);
+            first = false;
+        }
+        QColor halo = trace.color;
+        halo.setAlpha(100);
+        painter.setPen(QPen(halo, 3.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(path);
+        painter.setPen(QPen(trace.color, 1.0));
+        painter.drawPath(path);
+        addObstacle(path);
+        if (trace.samples.size() == 1) {
+            painter.setBrush(trace.color);
+            painter.drawEllipse(pointForSample(trace.samples.front().frequencyMHz,
+                                               levelOf(trace.samples.front().s.s11)), 3, 3);
+            painter.setBrush(Qt::NoBrush);
+        }
+    }
     for (int trace = 0; trace < (onePort_ ? 1 : 4); ++trace) {
         if (!traceVisible(trace)) continue;
         QPainterPath path;
@@ -401,6 +507,7 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
                             trace == 1 ? Qt::DashDotLine
                             : trace == 3 ? Qt::DashLine : Qt::SolidLine));
         painter.drawPath(path);
+        addObstacle(path);
         if (samples_.size() == 1) {
             const auto& s = samples_.front().s;
             const auto value = trace == 0 ? s.s11
@@ -434,6 +541,8 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
             painter.drawPath(gmaxPath);
             painter.setPen(QPen(QColor("#8a3fb4"), 2, Qt::DotLine));
             painter.drawPath(msgPath);
+            addObstacle(gmaxPath);
+            addObstacle(msgPath);
         }
         if (showK_) {
             QPainterPath path;
@@ -448,6 +557,7 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
             }
             painter.setPen(QPen(QColor("#d06b18"), 1.8, Qt::DashLine));
             painter.drawPath(path);
+            addObstacle(path);
             painter.setPen(QPen(QColor("#d06b18"), 1, Qt::DotLine));
             painter.drawLine(area.left(), pointForStability(sweep_.startMHz, 1).y(),
                              area.right(), pointForStability(sweep_.stopMHz, 1).y());
@@ -464,9 +574,129 @@ void ResponsePlotWidget::paintEvent(QPaintEvent*)
             }
             painter.setPen(QPen(QColor("#008b8b"), 1.8, Qt::DashLine));
             painter.drawPath(path);
+            addObstacle(path);
             painter.setPen(QPen(QColor("#008b8b"), 1, Qt::DotLine));
             painter.drawLine(area.left(), pointForStability(sweep_.startMHz, 0).y(),
                              area.right(), pointForStability(sweep_.stopMHz, 0).y());
+        }
+    }
+    // User markers: dotted line, a dot on every S11 trace that has a value there, and a small
+    // "name = value" label next to the live dot. The label sits just above or below the dot, on
+    // the side of the marker line where it crosses no trace and no other label.
+    const QFont normalFont = painter.font();
+    QFont labelFont = normalFont;
+    if (labelFont.pointSizeF() > 0)
+        labelFont.setPointSizeF(std::max(6.5, labelFont.pointSizeF() * 0.85));
+    else if (labelFont.pixelSize() > 0)
+        labelFont.setPixelSize(std::max(8, static_cast<int>(labelFont.pixelSize() * 0.85)));
+    const QFontMetricsF labelMetrics(labelFont);
+    const auto segmentHits = [](const QPointF& a, const QPointF& b, const QRectF& box) {
+        if (std::max(a.x(), b.x()) < box.left() || std::min(a.x(), b.x()) > box.right()) return false;
+        if (std::max(a.y(), b.y()) < box.top() || std::min(a.y(), b.y()) > box.bottom()) return false;
+        if (box.contains(a) || box.contains(b)) return true;
+        const QLineF line(a, b);
+        QPointF crossing;
+        for (const QLineF& edge : {QLineF(box.topLeft(), box.topRight()),
+                                   QLineF(box.topRight(), box.bottomRight()),
+                                   QLineF(box.bottomRight(), box.bottomLeft()),
+                                   QLineF(box.bottomLeft(), box.topLeft())})
+            if (line.intersects(edge, &crossing) == QLineF::BoundedIntersection) return true;
+        return false;
+    };
+    const auto traceCrossings = [&](const QRectF& box) {
+        const QRectF padded = box.adjusted(-1.5, -1.5, 1.5, 1.5);  // pen width
+        int crossings = 0;
+        for (const auto& polygon : obstacles)
+            for (qsizetype k = 1; k < polygon.size(); ++k)
+                if (segmentHits(polygon[k - 1], polygon[k], padded)) ++crossings;
+        return crossings;
+    };
+    std::vector<QRectF> placedLabels;
+    // "name = value" in the units being plotted.
+    const auto readoutText = [this](const QString& name, double level) {
+        QString value;
+        if (vswrMode_)
+            value = std::isfinite(level) ? QLocale().toString(level, 'f', 2) + QStringLiteral(":1")
+                                         : QStringLiteral("inf");
+        else
+            value = level <= -100 ? QStringLiteral("< -100 dB")
+                                  : QLocale().toString(level, 'f', 1) + QStringLiteral(" dB");
+        return name + QStringLiteral(" = ") + value;
+    };
+    // Puts a label beside the dot at @p anchor: just above or below it, on the side of the marker
+    // line x where it crosses no trace and no earlier label.
+    const auto placeLabel = [&](double x, const QPointF& anchor, const QString& text,
+                                const QColor& color) {
+        const double textHeight = labelMetrics.height();
+        const double textWidth = labelMetrics.horizontalAdvance(text) + 4;
+        QRectF best;
+        double bestScore = std::numeric_limits<double>::infinity();
+        for (int tier = 0; tier < 2 && bestScore > 0; ++tier) {
+            const double dy = 6 + tier * (textHeight + 2);  // distance from the dot centre
+            const std::array<QRectF, 4> candidates{
+                QRectF(x + 5, anchor.y() - dy - textHeight, textWidth, textHeight),
+                QRectF(x + 5, anchor.y() + dy, textWidth, textHeight),
+                QRectF(x - 5 - textWidth, anchor.y() - dy - textHeight, textWidth, textHeight),
+                QRectF(x - 5 - textWidth, anchor.y() + dy, textWidth, textHeight)};
+            for (const QRectF& candidate : candidates) {
+                double score = tier * 0.5 + traceCrossings(candidate);
+                if (!area.contains(candidate)) score += 1e6;
+                for (const QRectF& placed : placedLabels)
+                    if (placed.intersects(candidate)) score += 1e4;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = candidate;
+                }
+            }
+        }
+        placedLabels.push_back(best);
+        painter.setFont(labelFont);
+        painter.fillRect(best, QColor(255, 255, 255, 205));
+        painter.setPen(color);
+        painter.drawText(best, Qt::AlignCenter, text);
+        painter.setFont(normalFont);
+    };
+    for (std::size_t i = 0; i < markerMarks_.size(); ++i) {
+        const auto& mark = markerMarks_[i];
+        if (mark.frequencyMHz < sweep_.startMHz || mark.frequencyMHz > sweep_.stopMHz) continue;
+        const QColor markColor(70, 70, 100);
+        const double x = pointForSample(mark.frequencyMHz, 0).x();
+        painter.setPen(QPen(markColor, 1, Qt::DotLine));
+        painter.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+        const auto drawDot = [&](const QColor& dotColor, rf::Complex value) {
+            painter.setPen(QPen(dotColor, 1.6));
+            painter.setBrush(Qt::white);
+            painter.drawEllipse(pointForSample(mark.frequencyMHz, levelOf(value)), 4, 4);
+            painter.setBrush(Qt::NoBrush);
+        };
+        for (const auto& [dotColor, value] : mark.memoryS11) drawDot(dotColor, value);
+        const bool liveDot = mark.s11 && showS11_;
+        if (liveDot) drawDot(colors[0], *mark.s11);
+
+        // Labels: the live S11 first, then each memory's, in that memory's colour (a little
+        // darker so the text stays legible). Later labels step aside for earlier ones.
+        if (liveDot) {
+            const double level = levelOf(*mark.s11);
+            placeLabel(x, pointForSample(mark.frequencyMHz, level),
+                       readoutText(mark.name, level), markColor);
+        }
+        for (const auto& [dotColor, value] : mark.memoryS11) {
+            const double level = levelOf(value);
+            placeLabel(x, pointForSample(mark.frequencyMHz, level),
+                       readoutText(mark.name, level), dotColor.darker(130));
+        }
+        if (!liveDot && mark.memoryS11.empty()) {
+            // Nothing to read out (S11 hidden, no memories): name only, staggered along the top.
+            const double textHeight = labelMetrics.height();
+            QRectF box(x + 3, area.top() + 3 + static_cast<double>(i % 3) * (textHeight + 1),
+                       labelMetrics.horizontalAdvance(mark.name) + 4, textHeight);
+            if (box.right() > area.right()) box.moveRight(x - 3);
+            placedLabels.push_back(box);
+            painter.setFont(labelFont);
+            painter.fillRect(box, QColor(255, 255, 255, 205));
+            painter.setPen(markColor);
+            painter.drawText(box, Qt::AlignCenter, mark.name);
+            painter.setFont(normalFont);
         }
     }
     if (markerVisible_ && markerMHz_ >= sweep_.startMHz && markerMHz_ <= sweep_.stopMHz) {

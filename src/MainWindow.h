@@ -78,6 +78,10 @@ private:
     void showQucsNotes(const std::vector<std::string>& warnings);
 
     void showFrequencyResponse();
+    /// @brief Stores the current network as a memory; its S11 stays on the response plot.
+    void memorizeNetwork();
+    /// @brief Restores the network of memory @p index into the live document (undoable).
+    void recallMemory(int index);
     void chooseTouchstone();
     void chooseReferenceOverlay();
     void clearReferenceOverlay();

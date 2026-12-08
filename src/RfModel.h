@@ -94,6 +94,51 @@ struct Component
     bool operator==(const Component&) const = default;
 };
 
+/// @brief A matching network stored so its S11 can be compared with the live network.
+/// @details Holds everything the terminated input reflection depends on (components, starting
+/// impedance and measured load), so the stored trace stays frozen while the live network is tuned.
+struct MemorizedNetwork
+{
+    std::string name;
+    bool visible = true;
+    int colorIndex = 0;  ///< Unique within a document; selects the trace colour.
+    Complex startOhms = {50, 0};
+    std::optional<TouchstoneData> measuredLoad;
+    std::vector<Component> components;
+    bool operator==(const MemorizedNetwork&) const = default;
+};
+
+inline constexpr std::size_t maxMemorizedNetworks = 50;
+
+/// @brief A named frequency on the response plot, read out in the markers window.
+struct ResponseMarker
+{
+    std::string name;
+    double frequencyMHz = 1000;
+    bool visible = true;  ///< Drawn on the plot; the readout is always available.
+    bool operator==(const ResponseMarker&) const = default;
+};
+
+enum class LimitTrace { S11 = 0, S12, S21, S22 };
+enum class LimitType { Maximum = 0, Minimum };
+
+/// @brief A pass/fail limit on one S-parameter magnitude over a frequency range.
+/// Maximum: the trace must stay at or below levelDb. Minimum: at or above it.
+struct ResponseLimit
+{
+    std::string name;
+    LimitTrace trace = LimitTrace::S11;
+    LimitType type = LimitType::Maximum;
+    double startMHz = 100;
+    double stopMHz = 2000;
+    double levelDb = -10;
+    bool visible = true;  ///< Drawn on the plot; the pass/fail result is always available.
+    bool operator==(const ResponseLimit&) const = default;
+};
+
+inline constexpr std::size_t maxResponseMarkers = 20;
+inline constexpr std::size_t maxResponseLimits = 20;
+
 struct Document
 {
     std::string title = "Untitled network";
@@ -143,6 +188,10 @@ struct Document
     std::optional<TouchstoneData> measuredLoad;
     std::optional<TouchstoneData> referenceOverlay;
     bool referenceOverlayVisible = false;
+    std::vector<MemorizedNetwork> memories;
+    std::vector<ResponseMarker> responseMarkers;
+    bool responseMarkersOnMemories = false;  ///< Draw dots and read-outs of shown memories at markers.
+    std::vector<ResponseLimit> responseLimits;
     bool operator==(const Document&) const = default;
 };
 
@@ -178,6 +227,14 @@ void validate(const Document& document);
 Component defaultComponent(Kind kind, double frequencyMHz, double referenceOhms);
 Impedance apply(const Impedance& input, const Component& component, double frequencyMHz,
                 double fraction = 1);
+/// @brief Snapshot of the current network (components, start impedance, measured load) with
+/// the lowest unused name ("Memory N") and trace colour index.
+MemorizedNetwork memorize(const Document& document);
+/// @brief Restore a memorized network into @p document (components, starting impedance and
+/// measured load). Frequency, display settings and the memories themselves are kept.
+void recall(Document& document, const MemorizedNetwork& memory);
+/// @brief Copy of @p document whose network is replaced by the memorized one.
+Document memorizedDocument(const Document& document, const MemorizedNetwork& memory);
 Evaluation evaluate(const Document& document);
 Evaluation evaluateAtFrequency(const Document& document, double frequencyMHz);
 std::vector<double> simpleTrajectoryFrequencies(const Document& document);

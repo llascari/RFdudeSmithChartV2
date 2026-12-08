@@ -195,6 +195,38 @@ Complex inputReflection(const Document& document, double frequencyMHz, double po
     return z.reflection(portOhms);
 }
 
+double limitTraceDb(const SParameters& s, LimitTrace trace)
+{
+    const Complex value = trace == LimitTrace::S11 ? s.s11
+        : trace == LimitTrace::S12 ? s.s12
+        : trace == LimitTrace::S21 ? s.s21 : s.s22;
+    const double magnitude = std::abs(value);
+    return magnitude == 0 ? -300 : 20 * std::log10(magnitude);
+}
+
+LimitResult checkLimit(const ResponseLimit& limit, const std::vector<ResponseSample>& samples,
+                       bool s11Only)
+{
+    LimitResult result;
+    if (s11Only && limit.trace != LimitTrace::S11) return result;
+    double worst = std::numeric_limits<double>::infinity();
+    for (const auto& sample : samples) {
+        if (sample.frequencyMHz < limit.startMHz || sample.frequencyMHz > limit.stopMHz) continue;
+        const double level = limitTraceDb(sample.s, limit.trace);
+        const double margin = limit.type == LimitType::Maximum ? limit.levelDb - level
+                                                                : level - limit.levelDb;
+        if (margin < worst) {
+            worst = margin;
+            result.worstFrequencyMHz = sample.frequencyMHz;
+        }
+    }
+    if (!std::isfinite(worst)) return result;  // no sample in range
+    result.evaluated = true;
+    result.worstMarginDb = worst;
+    result.pass = worst >= 0;
+    return result;
+}
+
 void validate(const Sweep& sweep)
 {
     positive(sweep.startMHz, "Sweep start");

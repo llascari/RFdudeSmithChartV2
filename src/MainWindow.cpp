@@ -29,6 +29,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPointer>
 #include <QGuiApplication>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -58,6 +59,16 @@
 #endif
 
 namespace {
+/// Runs @p action and gives the keyboard focus back to the widget that had it, if the action
+/// moved it. Used by actions that are triggered while the user is tuning with the arrow keys.
+template <typename Action>
+void keepingFocus(Action&& action)
+{
+    const QPointer<QWidget> before = QApplication::focusWidget();
+    action();
+    if (before && before->isVisible() && QApplication::focusWidget() != before)
+        before->setFocus(Qt::OtherFocusReason);
+}
 QString number(double value)
 {
     return std::isfinite(value) ? QString::number(value, 'g', 7) : QStringLiteral("infinite");
@@ -415,6 +426,8 @@ void MainWindow::buildActions()
 
     action(view, tr("Frequency response..."), {}, "viewFrequencyResponse",
            [this] { showFrequencyResponse(); });
+    action(network, tr("Memorize network for response comparison"), QKeySequence("Ctrl+Shift+M"),
+           "memorizeNetwork", [this] { memorizeNetwork(); });
     action(network, tr("Microstrip calculator / add element..."), {}, "microstripCalculator",
            [this] { addComponent(rf::Kind::Microstrip); });
     action(network, tr("Import Touchstone block / load..."), {}, "networkTouchstone",
@@ -704,6 +717,41 @@ void MainWindow::ensureFrequencyResponse()
                         d.magnitudeDivisionDb = divisionDb;
                     });
                 });
+        connect(response_, &FrequencyResponseDialog::memorizeRequested, this,
+                [this] { memorizeNetwork(); });
+        connect(response_, &FrequencyResponseDialog::memoryRecalled, this,
+                [this](int index) { recallMemory(index); });
+        connect(response_, &FrequencyResponseDialog::markersChanged, this,
+                [this](const std::vector<rf::ResponseMarker>& markers) {
+                    change([markers](rf::Document& d) { d.responseMarkers = markers; });
+                });
+        connect(response_, &FrequencyResponseDialog::memoriesOnPlotChanged, this, [this](bool shown) {
+            change([shown](rf::Document& d) { d.responseMarkersOnMemories = shown; });
+        });
+        connect(response_, &FrequencyResponseDialog::limitsChanged, this,
+                [this](const std::vector<rf::ResponseLimit>& limits) {
+                    change([limits](rf::Document& d) { d.responseLimits = limits; });
+                });
+        connect(response_, &FrequencyResponseDialog::memoryVisibilityChanged, this,
+                [this](int index, bool visible) {
+                    change([=](rf::Document& d) {
+                        if (index >= 0 && index < static_cast<int>(d.memories.size()))
+                            d.memories[static_cast<std::size_t>(index)].visible = visible;
+                    });
+                });
+        connect(response_, &FrequencyResponseDialog::memoryRenamed, this,
+                [this](int index, const QString& name) {
+                    change([=](rf::Document& d) {
+                        if (index >= 0 && index < static_cast<int>(d.memories.size()))
+                            d.memories[static_cast<std::size_t>(index)].name = name.toStdString();
+                    });
+                });
+        connect(response_, &FrequencyResponseDialog::memoryRemoved, this, [this](int index) {
+            change([=](rf::Document& d) {
+                if (index >= 0 && index < static_cast<int>(d.memories.size()))
+                    d.memories.erase(d.memories.begin() + index);
+            });
+        });
         connect(response_, &FrequencyResponseDialog::sweepChanged, this,
                 [this](double startMHz, double stopMHz, int points,
                        bool logarithmic, double portOhms, bool terminated) {
@@ -720,6 +768,39 @@ void MainWindow::ensureFrequencyResponse()
     } else {
         response_->setNetwork(document_);
     }
+}
+
+void MainWindow::memorizeNetwork()
+{
+    if (document_.memories.size() >= rf::maxMemorizedNetworks) {
+        QMessageBox::warning(this, tr("Cannot memorize network"),
+            tr("At most %1 networks can be memorized. Remove one first.")
+                .arg(rf::maxMemorizedNetworks));
+        return;
+    }
+    keepingFocus([this] {
+        change([](rf::Document& d) { d.memories.push_back(rf::memorize(d)); });
+        // The memory is shown in the response panel, so make sure the panel is visible. Unlike
+        // showFrequencyResponse() this does not focus the plot: the user is probably tuning.
+        ensureFrequencyResponse();
+        if (!responseDock_->isVisible() || !response_->isVisible()) {
+            responseDock_->show();
+            response_->show();
+            responseDock_->raise();
+        }
+    });
+}
+
+void MainWindow::recallMemory(int index)
+{
+    if (index < 0 || index >= static_cast<int>(document_.memories.size())) return;
+    keepingFocus([this, index] {
+        // One undoable step; memorize first if the live network should not be lost.
+        change([index](rf::Document& d) {
+            const rf::MemorizedNetwork memory = d.memories[static_cast<std::size_t>(index)];
+            rf::recall(d, memory);
+        });
+    });
 }
 
 void MainWindow::showFrequencyResponse()

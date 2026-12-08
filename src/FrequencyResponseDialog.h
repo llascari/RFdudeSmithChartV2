@@ -5,6 +5,9 @@
 #include <QDialog>
 #include <QImage>
 
+#include <utility>
+#include <vector>
+
 class QDoubleSpinBox;
 class QSpinBox;
 class FrequencySpinBox;
@@ -13,6 +16,8 @@ class QLabel;
 class QTimer;
 class ResponsePlotWidget;
 class QCheckBox;
+class QPushButton;
+class MarkersLimitsDialog;
 
 class FrequencyResponseDialog final : public QDialog
 {
@@ -38,8 +43,25 @@ signals:
     void sweepChanged(double startMHz, double stopMHz, int points,
                       bool logarithmic, double portOhms, bool terminated);
     void frequencyTuneRequested(int direction);
+    /// @brief The user asked to store the current network as a new memory.
+    void memorizeRequested();
+    /// @brief The user picked a memory in the list: restore its network.
+    void memoryRecalled(int index);
+    void memoryVisibilityChanged(int index, bool visible);
+    void memoryRenamed(int index, const QString& name);
+    void memoryRemoved(int index);
+    /// @brief The user edited the markers / limits in the separate window.
+    void markersChanged(const std::vector<rf::ResponseMarker>& markers);
+    void limitsChanged(const std::vector<rf::ResponseLimit>& limits);
+    void memoriesOnPlotChanged(bool shown);
 
 private:
+    void updateMemoryControls();
+    void updateMemoryTraces();
+    void renameMemory();
+    void showAnnotations();
+    void updateAnnotations();
+    rf::Complex memoryReflection(const rf::MemorizedNetwork& memory, double frequencyMHz) const;
     void applySweep();
     void autoApply();
     void calculate();
@@ -71,6 +93,16 @@ private:
     QDoubleSpinBox* magnitudeCeiling_;
     QDoubleSpinBox* magnitudeFloor_;
     QComboBox* magnitudeDivision_;
+    QPushButton* memorize_;
+    QComboBox* memoryList_;
+    QCheckBox* memoryVisible_;
+    QPushButton* memoryRename_;
+    QPushButton* memoryRemove_;
+    QLabel* memoryNote_;
+    int lastMemoryCount_ = 0;
+    MarkersLimitsDialog* annotations_ = nullptr;
+    /// S11 samples of the memories currently drawn, keyed by MemorizedNetwork::colorIndex.
+    std::vector<std::pair<int, std::vector<rf::ResponseSample>>> memorySamples_;
     QLabel* status_;
     QLabel* marker_;
     FrequencySpinBox* markerFrequency_;

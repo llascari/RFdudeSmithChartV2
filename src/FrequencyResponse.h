@@ -60,6 +60,23 @@ SParameters sParameters(const std::vector<Component>& components, double frequen
 Complex inputReflection(const Document& document, double frequencyMHz, double portOhms);
 StabilityMetrics stabilityMetrics(const SParameters& s);
 StabilityCircles stabilityCircles(const SParameters& s);
+/// @brief Outcome of checking one limit against a set of response samples.
+struct LimitResult
+{
+    bool evaluated = false;  ///< False when the trace is undefined or no sample is in range.
+    bool pass = true;
+    double worstMarginDb = 0;        ///< Smallest margin to the limit; negative = violation.
+    double worstFrequencyMHz = 0;    ///< Where the smallest margin occurs.
+};
+
+/// @brief Magnitude in dB of the S-parameter selected by @p trace (-300 dB for zero).
+double limitTraceDb(const SParameters& s, LimitTrace trace);
+
+/// @brief Checks @p limit at every sample inside its frequency range.
+/// @param s11Only True when only S11 is defined (terminated view, memorized traces); limits on
+/// other traces are then not evaluated.
+LimitResult checkLimit(const ResponseLimit& limit, const std::vector<ResponseSample>& samples,
+                       bool s11Only);
 void validate(const Sweep& sweep);
 std::vector<ResponseSample> frequencyResponse(const std::vector<Component>& components,
                                               const Sweep& sweep);

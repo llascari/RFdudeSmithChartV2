@@ -1,6 +1,7 @@
 #include "FrequencyResponseDialog.h"
 
 #include "FrequencySpinBox.h"
+#include "MarkersLimitsDialog.h"
 #include "ResponsePlotWidget.h"
 #include "Touchstone.h"
 
@@ -12,10 +13,14 @@
 #include <QCheckBox>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QIcon>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -27,6 +32,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <stdexcept>
 
 namespace {
@@ -63,10 +69,29 @@ FrequencySpinBox* frequencyField(const QString& name, double valueMHz)
     return spin;
 }
 
+// Distinct from the four live trace colours; indexed by MemorizedNetwork::colorIndex so a
+// memory keeps its colour when others are removed.
+QColor memoryColor(int index)
+{
+    static const std::array<QColor, 8> palette{
+        QColor(230, 126, 0), QColor(200, 30, 140), QColor(0, 150, 160), QColor(120, 85, 40),
+        QColor(90, 90, 90), QColor(150, 160, 0), QColor(40, 40, 160), QColor(220, 60, 100)};
+    return palette[static_cast<std::size_t>(index) % palette.size()];
+}
+
 QString vswrText(rf::Complex value)
 {
     const double ratio = rf::vswr(value);
     return std::isinf(ratio) ? QStringLiteral("inf") : QString::number(ratio, 'f', 2);
+}
+
+QString limitText(const rf::LimitResult& result)
+{
+    if (!result.evaluated) return QStringLiteral("-");
+    if (result.pass)
+        return QObject::tr("PASS  %1 dB margin").arg(result.worstMarginDb, 0, 'f', 1);
+    return QObject::tr("FAIL  %1 dB at %2 MHz")
+        .arg(result.worstMarginDb, 0, 'f', 1).arg(result.worstFrequencyMHz, 0, 'g', 6);
 }
 
 QString magnitude(rf::Complex value)
@@ -240,6 +265,63 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     axisStrip->addWidget(magnitudeDivision_);
     axisStrip->addStretch(1);
 
+    // Memories: tuned networks held so their S11 stays on the plot while the live one is adjusted.
+    memorize_ = new QPushButton(tr("Memorize network"));
+    memorize_->setObjectName("memorizeNetwork");
+    memorize_->setAutoDefault(false);
+    memorize_->setToolTip(tr("Store the current network. Its S11 stays on the plot so later "
+                             "adjustments can be compared with it."));
+    memoryList_ = new QComboBox;
+    memoryList_->setObjectName("memoryList");
+    memoryList_->setMinimumContentsLength(14);
+    memoryList_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    memoryList_->setToolTip(tr("Memorized networks. Picking one restores that network (undoable) "
+                               "and selects it for Show, Rename and Remove."));
+    memoryVisible_ = new QCheckBox(tr("Show"));
+    memoryVisible_->setObjectName("memoryVisible");
+    memoryRename_ = new QPushButton(tr("Rename..."));
+    memoryRename_->setObjectName("memoryRename");
+    memoryRename_->setAutoDefault(false);
+    memoryRemove_ = new QPushButton(tr("Remove"));
+    memoryRemove_->setObjectName("memoryRemove");
+    memoryRemove_->setAutoDefault(false);
+    memoryNote_ = new QLabel;
+    memoryNote_->setObjectName("memoryNote");
+    memoryNote_->setTextFormat(Qt::PlainText);
+    // The user tunes the network with the arrow keys. Clicking these controls must not take the
+    // keyboard focus away from where it was (a focused combo box or check box would turn the
+    // arrows into list/check changes); they remain reachable with Tab.
+    for (QWidget* widget : std::initializer_list<QWidget*>{memorize_, memoryList_, memoryVisible_,
+                                                            memoryRename_, memoryRemove_})
+        widget->setFocusPolicy(Qt::TabFocus);
+    auto* memoryStrip = new QHBoxLayout;
+    memoryStrip->addWidget(new QLabel(tr("Memory")));
+    memoryStrip->addWidget(memorize_);
+    memoryStrip->addWidget(memoryList_, 1);
+    memoryStrip->addWidget(memoryVisible_);
+    memoryStrip->addWidget(memoryRename_);
+    memoryStrip->addWidget(memoryRemove_);
+    connect(memorize_, &QPushButton::clicked, this, [this] { emit memorizeRequested(); });
+    connect(memoryList_, &QComboBox::currentIndexChanged, this, [this](int) {
+        const QSignalBlocker block(memoryVisible_);
+        const int index = memoryList_->currentIndex();
+        memoryVisible_->setChecked(index >= 0 && index < static_cast<int>(document_.memories.size())
+                                   && document_.memories[static_cast<std::size_t>(index)].visible);
+    });
+    // activated() fires only for a choice made by the user, not when the list is refreshed.
+    connect(memoryList_, &QComboBox::activated, this, [this](int index) {
+        if (index >= 0) emit memoryRecalled(index);
+    });
+    connect(memoryVisible_, &QCheckBox::toggled, this, [this](bool visible) {
+        const int index = memoryList_->currentIndex();
+        if (index >= 0) emit memoryVisibilityChanged(index, visible);
+    });
+    connect(memoryRename_, &QPushButton::clicked, this, [this] { renameMemory(); });
+    connect(memoryRemove_, &QPushButton::clicked, this, [this] {
+        const int index = memoryList_->currentIndex();
+        if (index >= 0) emit memoryRemoved(index);
+    });
+
     for (auto* spin : {static_cast<QDoubleSpinBox*>(start_), static_cast<QDoubleSpinBox*>(stop_), ports_})
         connect(spin, &QDoubleSpinBox::valueChanged, this, [this] { autoApply(); });
     connect(points_, &QSpinBox::valueChanged, this, [this] { autoApply(); });
@@ -267,6 +349,10 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
     layout->addWidget(status_);
     layout->addLayout(traceStrip);
     layout->addLayout(axisStrip);
+    layout->addLayout(memoryStrip);
+    memoryNote_->setWordWrap(true);
+    layout->addWidget(memoryNote_);
+    memoryNote_->hide();
     plot_ = new ResponsePlotWidget;
     layout->addWidget(plot_, 1);
     auto* markerPanel = new QFrame;
@@ -293,6 +379,11 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
             });
     layout->addWidget(markerPanel);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    auto* annotationsButton = buttons->addButton(tr("Markers / limits..."), QDialogButtonBox::ActionRole);
+    annotationsButton->setObjectName("markersLimitsButton");
+    annotationsButton->setAutoDefault(false);
+    annotationsButton->setFocusPolicy(Qt::TabFocus);  // a click must not take the arrow keys
+    connect(annotationsButton, &QPushButton::clicked, this, [this] { showAnnotations(); });
     auto* exportButton = buttons->addButton(tr("Export plot PNG..."), QDialogButtonBox::ActionRole);
     exportButton->setObjectName("exportResponse");
     exportButton->setAutoDefault(false);
@@ -310,6 +401,7 @@ FrequencyResponseDialog::FrequencyResponseDialog(const rf::Document& document, Q
             });
     connect(plot_, &ResponsePlotWidget::frequencyTuneRequested, this,
             [this](int direction) { emit frequencyTuneRequested(direction); });
+    updateMemoryControls();
     applyDisplayOptions();
     calculate();
 }
@@ -453,6 +545,7 @@ void FrequencyResponseDialog::autoApply()
 
 void FrequencyResponseDialog::setNetwork(const rf::Document& document)
 {
+    const bool memoriesChanged = document_.memories != document.memories;
     const bool changed = document_.components != document.components
         || document_.measuredLoad != document.measuredLoad
         || (terminated_ && document_.startOhms != document.startOhms);
@@ -541,10 +634,15 @@ void FrequencyResponseDialog::setNetwork(const rf::Document& document)
         plot_->setStabilityTraces(false, false, false);
     }
     updatingControls_ = false;
+    if (memoriesChanged) updateMemoryControls();
     if (changed || responseChanged) {
         if (rangeChanged) constrainSweep();
         calculate();
-    } else updateMarker();
+    } else {
+        if (memoriesChanged) updateMemoryTraces();  // also refreshes the annotations
+        else updateAnnotations();  // markers/limits edited, or only the analysis frequency moved
+        updateMarker();
+    }
 }
 
 void FrequencyResponseDialog::constrainSweep()
@@ -588,6 +686,7 @@ void FrequencyResponseDialog::calculate()
             for (auto& sample : samples)
                 sample.s = {rf::inputReflection(document_, sample.frequencyMHz, sweep_.portOhms), 0, 0, 0};
         plot_->setResponse(plotSweep, std::move(samples), terminated_);
+        updateMemoryTraces();
         syncDivisionControl();  // auto scale may have changed the ceiling, hence the step
         status_->setText(tr("%1 points; both ports %2 ohm. Component network only.")
             .arg(sweep_.points).arg(sweep_.portOhms, 0, 'g', 7));
@@ -599,9 +698,198 @@ void FrequencyResponseDialog::calculate()
     } catch (const std::exception& e) {
         // Clear stale traces and readouts; the invalid sweep is not a successful result.
         plot_->setResponse(rf::Sweep{}, {});
+        plot_->setMemoryTraces({});
+        memorySamples_.clear();
+        updateAnnotations();
         status_->setText(tr("Cannot calculate response: %1").arg(e.what()));
         marker_->clear();
     }
+}
+
+void FrequencyResponseDialog::updateMemoryControls()
+{
+    const QSignalBlocker listBlock(memoryList_);
+    const QSignalBlocker visibleBlock(memoryVisible_);
+    const int count = static_cast<int>(document_.memories.size());
+    const int previousId = memoryList_->currentData().isValid() ? memoryList_->currentData().toInt() : -1;
+    const int previousIndex = memoryList_->currentIndex();
+    const bool added = count > lastMemoryCount_;
+    memoryList_->clear();
+    for (const auto& memory : document_.memories) {
+        QPixmap swatch(12, 12);
+        swatch.fill(memoryColor(memory.colorIndex));
+        memoryList_->addItem(QIcon(swatch),
+                             QString::fromStdString(memory.name)
+                                 + (memory.visible ? QString{} : tr(" (hidden)")),
+                             memory.colorIndex);
+    }
+    int index = -1;
+    if (count > 0) {
+        if (added) index = count - 1;  // a new memory is selected so it can be renamed at once
+        else if (previousId >= 0) index = memoryList_->findData(previousId);
+        if (index < 0) index = std::clamp(previousIndex, 0, count - 1);
+    }
+    memoryList_->setCurrentIndex(index);
+    lastMemoryCount_ = count;
+    memoryVisible_->setChecked(index >= 0 && document_.memories[static_cast<std::size_t>(index)].visible);
+    memoryVisible_->setEnabled(index >= 0);
+    memoryRename_->setEnabled(index >= 0);
+    memoryRemove_->setEnabled(index >= 0);
+    memoryList_->setEnabled(index >= 0);
+    memorize_->setEnabled(document_.memories.size() < rf::maxMemorizedNetworks);
+}
+
+void FrequencyResponseDialog::updateMemoryTraces()
+{
+    std::vector<ResponsePlotWidget::MemoryTrace> traces;
+    QStringList skipped;
+    memorySamples_.clear();
+    if (!plot_->samples().empty()) {
+        for (const auto& memory : document_.memories) {
+            if (!memory.visible) continue;
+            ResponsePlotWidget::MemoryTrace trace;
+            trace.name = QString::fromStdString(memory.name);
+            trace.color = memoryColor(memory.colorIndex);
+            try {
+                // Same frequencies as the live trace; terminated view uses the memory's own
+                // start/measured load, the two-port view only its component chain.
+                const rf::Document network = rf::memorizedDocument(document_, memory);
+                trace.samples.reserve(plot_->samples().size());
+                for (const auto& sample : plot_->samples()) {
+                    const double frequency = sample.frequencyMHz;
+                    const rf::Complex s11 = terminated_
+                        ? rf::inputReflection(network, frequency, sweep_.portOhms)
+                        : rf::sParameters(memory.components, frequency, sweep_.portOhms).s11;
+                    trace.samples.push_back({frequency, {s11, 0, 0, 0}});
+                }
+                memorySamples_.emplace_back(memory.colorIndex, trace.samples);
+                traces.push_back(std::move(trace));
+            } catch (const std::exception&) {
+                skipped << trace.name;  // e.g. a measured block that does not cover this sweep
+            }
+        }
+    }
+    plot_->setMemoryTraces(std::move(traces));
+    memoryNote_->setText(tr("Not shown for this sweep: %1").arg(skipped.join(QStringLiteral(", "))));
+    memoryNote_->setVisible(!skipped.isEmpty());
+    updateAnnotations();  // limits and markers also read the memories' samples
+    syncDivisionControl();  // the automatic scale may have grown to fit the held traces
+}
+
+rf::Complex FrequencyResponseDialog::memoryReflection(const rf::MemorizedNetwork& memory,
+                                                      double frequencyMHz) const
+{
+    return terminated_
+        ? rf::inputReflection(rf::memorizedDocument(document_, memory), frequencyMHz, sweep_.portOhms)
+        : rf::sParameters(memory.components, frequencyMHz, sweep_.portOhms).s11;
+}
+
+void FrequencyResponseDialog::updateAnnotations()
+{
+    // Memories that are drawn get a read-out column and a dot on every marker.
+    MarkersLimitsDialog::State state;
+    std::vector<const rf::MemorizedNetwork*> shown;
+    for (const auto& memory : document_.memories) {
+        if (!memory.visible) continue;
+        shown.push_back(&memory);
+        state.memoryNames << QString::fromStdString(memory.name);
+    }
+    state.markers = document_.responseMarkers;
+    state.limits = document_.responseLimits;
+    state.analysisMHz = document_.frequencyMHz;
+    state.sweepStartMHz = sweep_.startMHz;
+    state.sweepStopMHz = sweep_.stopMHz;
+    state.terminated = terminated_;
+    state.memoriesOnPlot = document_.responseMarkersOnMemories;
+
+    std::vector<ResponsePlotWidget::MarkerMark> marks;
+    for (const auto& marker : document_.responseMarkers) {
+        MarkerReadout readout;
+        ResponsePlotWidget::MarkerMark mark;
+        mark.name = QString::fromStdString(marker.name);
+        mark.frequencyMHz = marker.frequencyMHz;
+        try {
+            const rf::SParameters s = terminated_
+                ? rf::SParameters{rf::inputReflection(document_, marker.frequencyMHz, sweep_.portOhms), 0, 0, 0}
+                : rf::sParameters(document_.components, marker.frequencyMHz, sweep_.portOhms);
+            readout.s11Db = magnitude(s.s11);
+            readout.vswr = vswrText(s.s11);
+            readout.s21Db = terminated_ ? QStringLiteral("-") : magnitude(s.s21);
+            mark.s11 = s.s11;
+        } catch (const std::exception&) {  // e.g. outside the range of a measured block
+            readout.s11Db = readout.vswr = readout.s21Db = tr("n/a");
+        }
+        for (const auto* memory : shown) {
+            try {
+                const rf::Complex s11 = memoryReflection(*memory, marker.frequencyMHz);
+                readout.memoryS11Db << magnitude(s11);  // the table always lists the memories
+                if (document_.responseMarkersOnMemories)  // the plot only on request: it can clutter
+                    mark.memoryS11.emplace_back(memoryColor(memory->colorIndex), s11);
+            } catch (const std::exception&) {
+                readout.memoryS11Db << tr("n/a");
+            }
+        }
+        state.markerReadouts.push_back(std::move(readout));
+        if (marker.visible) marks.push_back(std::move(mark));
+    }
+
+    std::vector<ResponsePlotWidget::LimitLine> lines;
+    for (const auto& limit : document_.responseLimits) {
+        LimitReadout readout;
+        const rf::LimitResult live = rf::checkLimit(limit, plot_->samples(), terminated_);
+        readout.live = limitText(live);
+        for (const auto* memory : shown) {
+            const auto found = std::find_if(memorySamples_.begin(), memorySamples_.end(),
+                [&](const auto& entry) { return entry.first == memory->colorIndex; });
+            readout.memories << (found == memorySamples_.end()
+                                     ? tr("n/a") : limitText(rf::checkLimit(limit, found->second, true)));
+        }
+        state.limitReadouts.push_back(std::move(readout));
+        if (!limit.visible) continue;
+        ResponsePlotWidget::LimitLine line;
+        line.name = QString::fromStdString(limit.name);
+        line.trace = limit.trace;
+        line.type = limit.type;
+        line.startMHz = limit.startMHz;
+        line.stopMHz = limit.stopMHz;
+        line.levelDb = limit.levelDb;
+        line.state = !live.evaluated ? ResponsePlotWidget::LimitLine::State::NotEvaluated
+            : live.pass ? ResponsePlotWidget::LimitLine::State::Pass
+                        : ResponsePlotWidget::LimitLine::State::Fail;
+        lines.push_back(std::move(line));
+    }
+    plot_->setMarkerMarks(std::move(marks));
+    plot_->setLimitLines(std::move(lines));
+    if (annotations_) annotations_->setState(state);
+}
+
+void FrequencyResponseDialog::showAnnotations()
+{
+    if (!annotations_) {
+        annotations_ = new MarkersLimitsDialog(this);
+        connect(annotations_, &MarkersLimitsDialog::markersChanged,
+                this, &FrequencyResponseDialog::markersChanged);
+        connect(annotations_, &MarkersLimitsDialog::limitsChanged,
+                this, &FrequencyResponseDialog::limitsChanged);
+        connect(annotations_, &MarkersLimitsDialog::memoriesOnPlotChanged,
+                this, &FrequencyResponseDialog::memoriesOnPlotChanged);
+    }
+    updateAnnotations();
+    annotations_->show();
+    annotations_->raise();
+    annotations_->activateWindow();
+}
+
+void FrequencyResponseDialog::renameMemory()
+{
+    const int index = memoryList_->currentIndex();
+    if (index < 0 || index >= static_cast<int>(document_.memories.size())) return;
+    bool accepted = false;
+    const QString name = QInputDialog::getText(
+        this, tr("Rename memory"), tr("Name"), QLineEdit::Normal,
+        QString::fromStdString(document_.memories[static_cast<std::size_t>(index)].name), &accepted)
+        .trimmed().left(200);
+    if (accepted && !name.isEmpty()) emit memoryRenamed(index, name);
 }
 
 void FrequencyResponseDialog::updateMarker()

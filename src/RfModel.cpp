@@ -278,6 +278,93 @@ void validate(const Document& d)
         if (d.referenceOverlay->ports != 1 && d.referenceOverlay->ports != 2)
             throw std::invalid_argument("A reference overlay requires one-port or two-port data.");
     }
+    if (d.memories.size() > maxMemorizedNetworks)
+        throw std::invalid_argument("At most " + std::to_string(maxMemorizedNetworks)
+                                    + " networks can be memorized.");
+    for (std::size_t i = 0; i < d.memories.size(); ++i) {
+        const auto& m = d.memories[i];
+        if (m.colorIndex < 0)
+            throw std::invalid_argument("A memorized network has an invalid colour index.");
+        for (std::size_t j = 0; j < i; ++j)
+            if (d.memories[j].colorIndex == m.colorIndex)
+                throw std::invalid_argument("Memorized networks must have distinct colour indices.");
+        if (m.name.size() > 200)
+            throw std::invalid_argument("A memorized network name is too long.");
+        if (!finite(m.startOhms) || m.startOhms.real() < 0 || std::abs(m.startOhms) > 1e12)
+            throw std::invalid_argument("A memorized network has an invalid starting impedance.");
+        if (m.components.size() > 1000)
+            throw std::invalid_argument("A memorized network may contain at most 1000 components.");
+        for (const auto& c : m.components) validate(c);
+        if (m.measuredLoad) {
+            validate(*m.measuredLoad);
+            if (m.measuredLoad->ports != 1)
+                throw std::invalid_argument("A memorized measured load requires one-port data.");
+        }
+    }
+    if (d.responseMarkers.size() > maxResponseMarkers)
+        throw std::invalid_argument("At most " + std::to_string(maxResponseMarkers)
+                                    + " markers can be placed.");
+    for (const auto& m : d.responseMarkers) {
+        positive(m.frequencyMHz, "Marker frequency");
+        if (m.name.size() > 200)
+            throw std::invalid_argument("A marker name is too long.");
+    }
+    if (d.responseLimits.size() > maxResponseLimits)
+        throw std::invalid_argument("At most " + std::to_string(maxResponseLimits)
+                                    + " limits can be defined.");
+    for (const auto& l : d.responseLimits) {
+        positive(l.startMHz, "Limit start frequency");
+        positive(l.stopMHz, "Limit stop frequency");
+        if (l.stopMHz < l.startMHz)
+            throw std::invalid_argument("A limit's stop frequency must not precede its start.");
+        if (!std::isfinite(l.levelDb) || l.levelDb < -150 || l.levelDb > 150)
+            throw std::invalid_argument("A limit level must be between -150 dB and 150 dB.");
+        if (static_cast<int>(l.trace) < 0 || static_cast<int>(l.trace) > 3
+            || static_cast<int>(l.type) < 0 || static_cast<int>(l.type) > 1)
+            throw std::invalid_argument("A limit has an invalid trace or type.");
+        if (l.name.size() > 200)
+            throw std::invalid_argument("A limit name is too long.");
+    }
+}
+
+MemorizedNetwork memorize(const Document& d)
+{
+    MemorizedNetwork m;
+    const auto colorUsed = [&](int index) {
+        return std::any_of(d.memories.begin(), d.memories.end(),
+                           [index](const MemorizedNetwork& e) { return e.colorIndex == index; });
+    };
+    const auto nameUsed = [&](const std::string& name) {
+        return std::any_of(d.memories.begin(), d.memories.end(),
+                           [&](const MemorizedNetwork& e) { return e.name == name; });
+    };
+    while (colorUsed(m.colorIndex)) ++m.colorIndex;
+    int number = 1;
+    while (nameUsed("Memory " + std::to_string(number))) ++number;
+    m.name = "Memory " + std::to_string(number);
+    m.startOhms = d.startOhms;
+    m.measuredLoad = d.measuredLoad;
+    m.components = d.components;
+    return m;
+}
+
+void recall(Document& d, const MemorizedNetwork& m)
+{
+    d.components = m.components;
+    d.startOhms = m.startOhms;
+    d.measuredLoad = m.measuredLoad;
+    // Keep a valid selection: components.empty() <=> selected == -1.
+    d.selected = d.components.empty()
+        ? -1 : std::clamp(d.selected, 0, static_cast<int>(d.components.size()) - 1);
+}
+
+Document memorizedDocument(const Document& d, const MemorizedNetwork& m)
+{
+    Document result = d;
+    result.components = m.components;
+    result.startOhms = m.startOhms;
+    result.measuredLoad = m.measuredLoad;
+    return result;
 }
 
 Component defaultComponent(Kind kind, double frequencyMHz, double referenceOhms)

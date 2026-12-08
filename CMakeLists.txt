@@ -90,6 +90,8 @@ add_library(rfui
     src/SynthesisDialogs.h
     src/MainWindow.cpp
     src/MainWindow.h
+    src/MarkersLimitsDialog.cpp
+    src/MarkersLimitsDialog.h
     src/SmithChartWidget.cpp
     src/SmithChartWidget.h
     src/SchematicWidget.cpp
