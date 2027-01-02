@@ -1,0 +1,95 @@
+name: Web version
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+env:
+  QT_VERSION: '6.10.2'
+  EMSDK_VERSION: '4.0.7'
+
+jobs:
+  build:
+    # Only the fork publishes the web version.
+    if: github.repository == 'andresmmera/RFdudeSmithChartV2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Emscripten
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+      # No ready-made Qt has the exception and JSPI support the application needs,
+      # so it is built from source once and then taken from the cache.
+      - name: Restore Qt for WebAssembly
+        id: qt-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/qt-wasm
+          key: qt-wasm-${{ env.QT_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}-exceptions-jspi
+      - name: Install host Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          arch: linux_gcc_64
+          cache: true
+      - name: Build Qt for WebAssembly
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 --remote-name \
+            "https://download.qt.io/archive/qt/${QT_VERSION%.*}/$QT_VERSION/submodules/qtbase-everywhere-src-$QT_VERSION.tar.xz"
+          tar xf "qtbase-everywhere-src-$QT_VERSION.tar.xz"
+          mkdir qt-build && cd qt-build
+          "../qtbase-everywhere-src-$QT_VERSION/configure" -platform wasm-emscripten \
+            -qt-host-path "$QT_ROOT_DIR" -feature-wasm-exceptions -feature-wasm-jspi \
+            -prefix "$HOME/qt-wasm"
+          cmake --build . --parallel
+          cmake --install .
+      - name: Save Qt for WebAssembly
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/qt-wasm
+          key: ${{ steps.qt-cache.outputs.cache-primary-key }}
+      - name: Build the application
+        env:
+          RFDUDE_BUILD_TAG: ${{ format('web-{0}-{1}', github.run_id, github.run_attempt) }}
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          "$HOME/qt-wasm/bin/qt-cmake" -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DQT_HOST_PATH="$QT_ROOT_DIR" \
+            -DRFDUDE_SOURCE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+          cmake --build build
+      - name: Collect the site
+        run: |
+          mkdir site
+          cp build/RFdudeSmithChartV2.{js,wasm} build/qtloader.js build/qtlogo.svg site/
+          cp build/RFdudeSmithChartV2.html site/index.html
+          cp LICENSE NOTICE.txt licenses/GPL-3.0.txt site/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

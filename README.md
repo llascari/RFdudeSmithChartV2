@@ -62,6 +62,25 @@ skipping action buttons. **Return / keypad Enter** accepts the current valid
 component, including a selection in an open dropdown. **Cancel** requires a
 mouse click; **Escape** does not discard the component edit.
 
+## Web version
+
+The application also runs in a browser (Qt for WebAssembly); a browser with WebAssembly
+JSPI is needed, such as Chrome 137, Firefox 153, Safari 27 or newer. The circuitRF
+export is desktop only. Saving and exporting download a file.
+
+To build it, install Emscripten 4.0.7 and build Qt 6.10.2 from source with
+`-platform wasm-emscripten -feature-wasm-exceptions -feature-wasm-jspi`, then:
+
+```sh
+/path/to/qt-wasm/bin/qt-cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web
+python3 -m http.server --directory build-web
+```
+
+and open `http://localhost:8000/RFdudeSmithChartV2.html`. The
+`.github/workflows/web.yml` workflow publishes it to GitHub Pages from `main`.
+The published web build is distributed under the GPLv3, because of Qt for WebAssembly.
+
 ## Build and test
 
 Requirements: CMake 3.21+, a C++20 compiler, Qt 6.5+ Widgets and Test development

@@ -18,6 +18,12 @@ int main(int argc, char* argv[])
     QCoreApplication::setOrganizationName("RFdude");
     QGuiApplication::setDesktopFileName("rfdude-smith-chart-v2");
     QApplication::setWindowIcon(QIcon(":/icons/rfdude-smith-chart-v2.png"));
+#ifdef Q_OS_WASM
+    // A web page has no command line. Full screen fills the page without a window frame.
+    MainWindow window;
+    window.showResponsePanel();
+    window.showFullScreen();
+#else
     QCommandLineParser parser;
     parser.setApplicationDescription("Cross-platform RF Smith chart and network tuning");
     parser.addHelpOption();
@@ -31,6 +37,7 @@ int main(int argc, char* argv[])
     if (!files.isEmpty() && !window.openDocument(files.front())) return 1;
     window.showResponsePanel();
     window.show();
+#endif
 
     return application.exec();
 }

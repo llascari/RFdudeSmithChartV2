@@ -1,4 +1,5 @@
 #include "Editors.h"
+#include "Platform.h"
 #include "FrequencySpinBox.h"
 #include "Touchstone.h"
 
@@ -19,6 +20,7 @@
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QVBoxLayout>
@@ -599,19 +601,21 @@ std::optional<rf::Document> editSettings(QWidget* parent, const rf::Document& or
     QObject::connect(measuredLoad, &QCheckBox::toggled, &dialog, loadState);
     loadState();
     QObject::connect(chooseLoad, &QPushButton::clicked, &dialog, [&, loadState] {
-        const QString path = QFileDialog::getOpenFileName(&dialog, "Choose a one-port Touchstone load",
-            QString(), "Touchstone one-port files (*.s1p);;All files (*)");
-        if (path.isEmpty()) return;
-        try {
-            imported = readTouchstoneFile(path, 1);
-            newLoad = true;
-            measuredLoad->setEnabled(true);
-            measuredLoad->setChecked(true);
-            showLoadFile();
-            loadState();
-        } catch (const std::exception& e) {
-            QMessageBox::warning(&dialog, "Cannot import load", e.what());
-        }
+        platform::chooseFileToOpen(&dialog, "Choose a one-port Touchstone load",
+            "Touchstone one-port files (*.s1p);;All files (*)",
+            [&, loadState, open = QPointer<QDialog>(&dialog)](const QString& path) {
+                if (!open) return;  // in the browser the dialog may be gone by now
+                try {
+                    imported = readTouchstoneFile(path, 1);
+                    newLoad = true;
+                    measuredLoad->setEnabled(true);
+                    measuredLoad->setChecked(true);
+                    showLoadFile();
+                    loadState();
+                } catch (const std::exception& e) {
+                    QMessageBox::warning(&dialog, "Cannot import load", e.what());
+                }
+            });
     });
     auto* goalR = field(form, "Goal resistance (Ω)", original.goalOhms.real(), "goalR", decimals);
     auto* goalX = field(form, "Goal reactance (Ω)", original.goalOhms.imag(), "goalX", decimals, -1e12);
