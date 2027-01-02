@@ -16,21 +16,34 @@ concurrency:
 
 env:
   QT_VERSION: '6.10.2'
+  QT_SOURCE_SHA256: 'aeb78d29291a2b5fd53cb55950f8f5065b4978c25fb1d77f627d695ab9adf21e'
   EMSDK_VERSION: '4.0.7'
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   build:
-    # Only the fork publishes the web version.
-    if: github.repository == 'andresmmera/RFdudeSmithChartV2'
+    if: github.repository == 'llascari/RFdudeSmithChartV2' || github.repository == 'andresmmera/RFdudeSmithChartV2'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+        id: pages
       - name: Install Emscripten
         run: |
           git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
           "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+      - name: Download Qt for WebAssembly source
+        run: |
+          cd "$RUNNER_TEMP"
+          archive="qtbase-everywhere-src-$QT_VERSION.tar.xz"
+          curl --fail --location --retry 3 --output "$archive" \
+            "https://download.qt.io/archive/qt/${QT_VERSION%.*}/$QT_VERSION/submodules/$archive"
+          printf '%s  %s\n' "$QT_SOURCE_SHA256" "$archive" | sha256sum --check
       # No ready-made Qt has the exception and JSPI support the application needs,
       # so it is built from source once and then taken from the cache.
       - name: Restore Qt for WebAssembly
@@ -38,7 +51,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/qt-wasm
-          key: qt-wasm-${{ env.QT_VERSION }}-emsdk-${{ env.EMSDK_VERSION }}-exceptions-jspi
+          key: qt-wasm-${{ env.QT_SOURCE_SHA256 }}-emsdk-${{ env.EMSDK_VERSION }}-exceptions-jspi
       - name: Install host Qt
         uses: jurplel/install-qt-action@v4
         with:
@@ -50,8 +63,6 @@ jobs:
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           cd "$RUNNER_TEMP"
-          curl --fail --location --retry 3 --remote-name \
-            "https://download.qt.io/archive/qt/${QT_VERSION%.*}/$QT_VERSION/submodules/qtbase-everywhere-src-$QT_VERSION.tar.xz"
           tar xf "qtbase-everywhere-src-$QT_VERSION.tar.xz"
           mkdir qt-build && cd qt-build
           "../qtbase-everywhere-src-$QT_VERSION/configure" -platform wasm-emscripten \
@@ -68,18 +79,39 @@ jobs:
       - name: Build the application
         env:
           RFDUDE_BUILD_TAG: ${{ format('web-{0}-{1}', github.run_id, github.run_attempt) }}
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
           "$HOME/qt-wasm/bin/qt-cmake" -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DQT_HOST_PATH="$QT_ROOT_DIR" \
-            -DRFDUDE_SOURCE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+            -DRFDUDE_SOURCE_URL="${PAGES_URL%/}/licenses.html"
           cmake --build build
       - name: Collect the site
         run: |
-          mkdir site
+          mkdir -p site/source
           cp build/RFdudeSmithChartV2.{js,wasm} build/qtloader.js build/qtlogo.svg site/
-          cp build/RFdudeSmithChartV2.html site/index.html
-          cp LICENSE NOTICE.txt licenses/GPL-3.0.txt site/
+          cp packaging/web/licenses.html LICENSE NOTICE.txt licenses/GPL-3.0.txt site/
+          sed \
+            -e '/<style>/a\      body { display: flex; flex-direction: column; }\n      body #screen { flex: 1; min-height: 0; }\n      footer { margin-top: auto; padding: 0.35em; text-align: center; font: menu; }' \
+            -e '/<\/body>/i\    <footer><a href="licenses.html">Licenses and corresponding source</a></footer>' \
+            build/RFdudeSmithChartV2.html > site/index.html
+          grep -Fq '<footer><a href="licenses.html">' site/index.html
+
+          git archive --format=tar.gz --prefix=RFdudeSmithChartV2/ HEAD > site/source/rfdude-smith-chart-v2.tar.gz
+          cp "$RUNNER_TEMP/qtbase-everywhere-src-$QT_VERSION.tar.xz" site/source/qtbase.tar.xz
+          curl --fail --location --retry 3 --output site/source/emscripten.tar.gz \
+            "https://codeload.github.com/emscripten-core/emscripten/tar.gz/refs/tags/$EMSDK_VERSION"
+          printf 'RFdude commit: %s\nQtBase: %s\nEmscripten: %s\nBuild recipe: .github/workflows/web.yml in the RFdude source archive\n' \
+            "$GITHUB_SHA" "$QT_VERSION" "$EMSDK_VERSION" > site/source/build-info.txt
+
+          notices="$RUNNER_TEMP/web-notices"
+          mkdir "$notices"
+          tar -tJf site/source/qtbase.tar.xz |
+            grep -E '/(LICENSES/[^/]+|qt_attribution\.json|[^/]*(LICENSE|LICENCE|COPYING|COPYRIGHT|NOTICE)[^/]*)$' |
+            tar -xJf site/source/qtbase.tar.xz -C "$notices" -T -
+          tar -xzf site/source/emscripten.tar.gz -C "$notices" \
+            "emscripten-$EMSDK_VERSION/"{LICENSE,AUTHORS,system/lib/libc/musl/COPYRIGHT,system/lib/{compiler-rt,libcxx,libcxxabi,libunwind}/LICENSE.TXT,system/lib/mimalloc/LICENSE}
+          tar -czf site/third-party-notices.tar.gz -C "$notices" .
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site

@@ -24,8 +24,8 @@ if(EMSCRIPTEN)
     add_compile_options(-fwasm-exceptions)
     add_link_options(-fwasm-exceptions)
 endif()
-set(RFDUDE_SOURCE_URL "https://github.com/andresmmera/RFdudeSmithChartV2" CACHE STRING
-    "Where the source of the web build is published (the GPLv3 requires offering it)")
+set(RFDUDE_SOURCE_URL "https://github.com/llascari/RFdudeSmithChartV2" CACHE STRING
+    "Where to find the web build's licenses and corresponding source")
 
 option(RFDUDE_BUNDLE_QT "Deploy Qt runtime dependencies with the installed application" OFF)
 if(RFDUDE_BUNDLE_QT AND UNIX AND NOT APPLE)

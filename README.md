@@ -64,6 +64,8 @@ mouse click; **Escape** does not discard the component edit.
 
 ## Web version
 
+**[Open RFdude Smith Chart V2 in your browser](https://llascari.github.io/RFdudeSmithChartV2/)**
+
 The application also runs in a browser (Qt for WebAssembly); a browser with WebAssembly
 JSPI is needed, such as Chrome 137, Firefox 153, Safari 27 or newer. The circuitRF
 export is desktop only. Saving and exporting download a file.
@@ -78,8 +80,11 @@ python3 -m http.server --directory build-web
 ```
 
 and open `http://localhost:8000/RFdudeSmithChartV2.html`. The
-`.github/workflows/web.yml` workflow publishes it to GitHub Pages from `main`.
-The published web build is distributed under the GPLv3, because of Qt for WebAssembly.
+[web workflow](.github/workflows/web.yml) publishes it to GitHub Pages from `main`.
+The project source remains MIT-licensed. The combined web build, which statically
+links the GPLv3 Qt WebAssembly platform plugin, is distributed under GPLv3.
+See [Licenses and corresponding source](https://llascari.github.io/RFdudeSmithChartV2/licenses.html)
+for the license texts, third-party notices, and source downloads for the published build.
 
 ## Build and test
 

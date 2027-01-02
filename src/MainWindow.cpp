@@ -735,11 +735,10 @@ void MainWindow::buildActions()
             QMessageBox::Ok, this);
         box.setTextFormat(Qt::RichText);
 #ifdef Q_OS_WASM
-        // The web build links Qt statically, under the GPLv3, which asks for the source offer.
         box.setText(box.text().replace("dynamically linked", "statically linked")
             + tr("<p>This web version is distributed under the "
                  "<a href=\"https://www.gnu.org/licenses/gpl-3.0.html\">GPLv3</a>. "
-                 "Source code: <a href=\"%1\">%1</a></p>").arg(RFDUDE_SOURCE_URL));
+                 "<a href=\"%1\">Licenses and corresponding source</a>.</p>").arg(RFDUDE_SOURCE_URL));
 #endif
         box.exec();
     });

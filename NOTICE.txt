@@ -18,16 +18,22 @@ license.
 
 Third-party software:
 
-This application uses Qt 6 Core, Gui, and Widgets, dynamically linked. Tests
-also use Qt Test. Qt is copyright The Qt Company Ltd. and other contributors.
+Desktop builds dynamically link Qt 6 Core, Gui, Network, and Widgets. Tests also
+use Qt Test. Qt is copyright The Qt Company Ltd. and other contributors.
 These Qt modules are available under LGPL version 3, GPL licenses, or commercial
 terms, depending on the selected Qt distribution. Qt and other third-party
 software are not covered by this project's MIT license.
 
-The LGPL v3 and GPL v3 license texts are provided in licenses/. The official
-Qt 6.8.3 source is available at:
+The LGPL v3 and GPL v3 license texts are provided in licenses/. For desktop
+packages built with Qt 6.8.3, the official Qt source is available at:
 https://download.qt.io/archive/qt/6.8/6.8.3/single/
 https://code.qt.io/cgit/qt/qtbase.git/tree/?h=v6.8.3
+
+The browser build statically links the Qt WebAssembly platform plugin. The
+combined browser build is distributed under GPL version 3, without changing the
+MIT terms for the project source. The published site provides the GPL text and
+its "Licenses and corresponding source" page links to the exact application and
+QtBase source, build scripts, Emscripten runtime source, and third-party notices.
 
 Development packages are unsigned test builds, not release-ready installers.
 Before external distribution, review the selected Qt licensing terms and all
